@@ -1,0 +1,14 @@
+{
+  "name":"lantern-cue-audit",
+  "version":"1.0.0",
+  "type":"module",
+  "private":true,
+  "engines":{"node":">=22.15 <23"},
+  "scripts":{
+    "build":"node node_modules/typescript/bin/tsc -p tsconfig.json",
+    "test":"npm run build && node --test dist/tests/*.test.js",
+    "demo":"node dist/examples/rehearse.js",
+    "start":"node dist/src/main.js"
+  },
+  "devDependencies":{"@types/node":"22.15.3","typescript":"5.8.3"}
+}
