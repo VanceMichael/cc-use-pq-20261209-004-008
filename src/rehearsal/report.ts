@@ -1,6 +1,6 @@
 import { code, CueError, hash, natural } from '../file/octets.js';
 import { decodeScore, MAX_TICK, type RGB } from '../file/score.js';
-import { admit, parseVenue, type Venue } from '../fixture/venue.js';
+import { admit, parseVenue, type AdmittedTrack, type Venue } from '../fixture/venue.js';
 import { compose } from '../timeline/compose.js';
 import { auditLoad, type PowerReport } from './load.js';
 
@@ -25,7 +25,7 @@ export interface Rehearsal {
   load: PowerReport[];
 }
 
-export function rehearse(input: unknown, packets: Buffer[]): Rehearsal {
+export function rehearseDetailed(input: unknown, packets: Buffer[]): { report: Rehearsal; tracks: AdmittedTrack[] } {
   natural(packets.length, 'number of score packets', 16, 1);
   const venue = parseVenue(input);
   const received = packets.map(decodeScore);
@@ -43,7 +43,11 @@ export function rehearse(input: unknown, packets: Buffer[]): Rehearsal {
     id: fixture.id, zone: fixture.zone, circuit:fixture.circuit, ...rest,
   }));
   const policy = venue.fixtures.map(row => ({ fixture:row.id, zone:row.zone, circuit:row.circuit }));
-  return { edition:venue.edition, fingerprint, scores, horizon, outcome, policy, lamps, load };
+  return { report: { edition:venue.edition, fingerprint, scores, horizon, outcome, policy, lamps, load }, tracks };
+}
+
+export function rehearse(input: unknown, packets: Buffer[]): Rehearsal {
+  return rehearseDetailed(input, packets).report;
 }
 
 export function viewAt(report: Rehearsal, tick: number, zone?: string) {

@@ -1,5 +1,19 @@
 import { CueError, code, natural } from './octets.js';
-import { encodeScore, MAX_RUNS, MAX_TICK, MAX_TRACKS, type RGB, type Run, type Track } from './score.js';
+import {
+  encodeScore,
+  MAX_PATTERN_ENTRIES,
+  MAX_PATTERNS,
+  MAX_RUNS,
+  MAX_TICK,
+  MAX_TRACK_ENTRIES,
+  MAX_TRACKS,
+  packEntries,
+  type Entry,
+  type Motif,
+  type RGB,
+  type Run,
+  type Track,
+} from './score.js';
 
 type Fields = Record<string, unknown>;
 
@@ -75,7 +89,53 @@ function expandLine(value: unknown, lookup: Palette, length: number, label: stri
   return parts;
 }
 
-function buildTrack(value: unknown, lookup: Palette, index: number): Track {
+type MotifNames = Map<string, number>;
+
+function expandSegment(value: unknown, lookup: Palette, motifs: MotifNames, label: string): Entry[] {
+  const row = entry(value, label);
+  if ('ref' in row) {
+    keys(row, ['ref', 'offset', 'length'], label);
+    const name = code(row.ref, 'motif name');
+    const ref = motifs.get(name);
+    if (ref === undefined) {
+      throw new CueError('invalid', `${label} names an unknown motif ${name}`);
+    }
+    const offset = natural(row.offset, 'motif offset', MAX_PATTERN_ENTRIES - 1);
+    const length = natural(row.length, 'motif length', MAX_PATTERN_ENTRIES, 1);
+    return [{ ref, offset, length }];
+  }
+  return expandLine(value, lookup, 0, label);
+}
+
+interface MotifTable {
+  list: Motif[];
+  indices: MotifNames;
+}
+
+function patterns(value: unknown, lookup: Palette): MotifTable {
+  const table: MotifTable = { list: [], indices: new Map() };
+  if (value === undefined) {
+    return table;
+  }
+  const input = entry(value, 'patterns');
+  const names = Object.keys(input).sort();
+  natural(names.length, 'pattern count', MAX_PATTERNS, 1);
+  for (const [index, name] of names.entries()) {
+    table.indices.set(code(name, 'pattern name'), index);
+  }
+  for (const name of names) {
+    const items = list(input[name], `pattern ${name}`, MAX_PATTERN_ENTRIES);
+    const entries: Entry[] = [];
+    for (const [number, item] of items.entries()) {
+      entries.push(...expandSegment(item, lookup, table.indices, `pattern ${name} entry ${number + 1}`));
+    }
+    natural(entries.length, `pattern ${name} entries`, MAX_PATTERN_ENTRIES, 1);
+    table.list.push({ name, packed: packEntries(entries), count: entries.length, runs: 0, ticks: 0 });
+  }
+  return table;
+}
+
+function buildTrack(value: unknown, lookup: Palette, motifs: MotifNames, referenced: boolean, index: number): Track {
   const label = `track ${index + 1}`;
   const input = entry(value,label);
   keys(input,['fixture','label','start','mode','segments'],label);
@@ -85,6 +145,15 @@ function buildTrack(value: unknown, lookup: Palette, index: number): Track {
   const mode = input.mode;
   if (mode !== 'exclusive' && mode !== 'add') {
     throw new CueError('invalid', `${label} mode is unsupported`);
+  }
+  if (referenced) {
+    const segments = list(input.segments, 'segments', MAX_TRACK_ENTRIES);
+    const entries: Entry[] = [];
+    for (const [number, segment] of segments.entries()) {
+      entries.push(...expandSegment(segment, lookup, motifs, `${label} segment ${number + 1}`));
+    }
+    natural(entries.length, `${label} entries`, MAX_TRACK_ENTRIES, 1);
+    return { fixture, label: id, start, mode, runs: [], program: { entries: packEntries(entries), count: entries.length } };
   }
   const segments = list(input.segments, 'segments', MAX_RUNS);
   const runs: Run[] = [];
@@ -104,11 +173,21 @@ function buildTrack(value: unknown, lookup: Palette, index: number): Track {
 
 export function packScript(value: unknown): Buffer {
   const input = entry(value, 'lighting script');
-  keys(input,['edition','title','producer','palette','tracks'],'lighting script');
+  keys(input,['edition','title','producer','palette','patterns','tracks'],'lighting script');
   const edition = code(input.edition,'venue edition');
   const title = code(input.title,'score id');
   const producer = code(input.producer,'creative group');
   const colours = palette(input.palette);
-  const tracks = list(input.tracks, 'tracks', MAX_TRACKS).map((value, index) => buildTrack(value,colours,index));
-  return encodeScore({ edition,title,producer,palette:colours.colours,tracks });
+  const motifs = patterns(input.patterns, colours);
+  const referenced = motifs.list.length > 0;
+  const tracks = list(input.tracks, 'tracks', MAX_TRACKS)
+    .map((track, index) => buildTrack(track, colours, motifs.indices, referenced, index));
+  return encodeScore({
+    edition,
+    title,
+    producer,
+    palette: colours.colours,
+    tracks,
+    ...(referenced ? { motifs: motifs.list } : {}),
+  });
 }

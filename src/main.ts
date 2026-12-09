@@ -7,7 +7,8 @@ import { isolateEvidence } from './rehearsal/evidence.js';
 import { packScript } from './file/import.js';
 import { compareRehearsals } from './rehearsal/difference.js';
 import { decodeJson, readAtMost, writeReport } from './file/system.js';
-import { rehearse, scoreCatalogue, summarizeZones, viewAt } from './rehearsal/report.js';
+import { motifOccurrences, summarizeMotifs } from './rehearsal/motifs.js';
+import { rehearse, rehearseDetailed, scoreCatalogue, summarizeZones, viewAt } from './rehearsal/report.js';
 
 const MAX_VENUE_BYTES = 96 * 1024;
 const usage = [
@@ -19,6 +20,8 @@ const usage = [
   'npm start -- extract PACK OUT TITLE FROM TO [TRACK...]',
   'npm start -- evidence VENUE FROM TO PACK...',
   'npm start -- compare VENUE BEFORE-PACK... -- AFTER-PACK...',
+  'npm start -- motifs VENUE PACK...',
+  'npm start -- occurrences VENUE PRODUCER/TITLE/MOTIF FROM TO PACK...',
 ];
 
 async function packets(paths: string[]): Promise<Buffer[]> {
@@ -105,6 +108,19 @@ async function main([method, ...args]: string[]): Promise<void> {
     const tick = readTick(args[1]);
     const zone = args[2] === 'ALL' ? undefined : code(args[2],'preview zone');
     print(viewAt(rehearse(input,await packets(args.slice(3))),tick,zone));
+    return;
+  }
+  if (method === 'motifs' && args.length >= 2) {
+    const input = decodeJson(await readAtMost(args[0], MAX_VENUE_BYTES));
+    const { report, tracks } = rehearseDetailed(input, await packets(args.slice(1)));
+    print({ edition: report.edition, fingerprint: report.fingerprint, motifs: summarizeMotifs(report, tracks) });
+    return;
+  }
+  if (method === 'occurrences' && args.length >= 5) {
+    const [venue, name, from, to, ...files] = args;
+    const input = decodeJson(await readAtMost(venue, MAX_VENUE_BYTES));
+    const { report, tracks } = rehearseDetailed(input, await packets(files));
+    print(motifOccurrences(report, tracks, name, { from: readTick(from), to: readTick(to) }));
     return;
   }
   throw new CueError('invalid',usage.join('\n'));

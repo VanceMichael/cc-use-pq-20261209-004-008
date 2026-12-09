@@ -1,18 +1,6 @@
 import { CueError } from '../file/octets.js';
-import type { Mode, RGB } from '../file/score.js';
+import { expandTrack, type Mode, type RGB, type Run } from '../file/score.js';
 import type { AdmittedTrack, Fixture } from '../fixture/venue.js';
-
-interface Contribution {
-  id: string;
-  colour: RGB;
-  mode: Mode;
-}
-
-interface Edge {
-  tick: number;
-  incoming?: Contribution;
-  id: string;
-}
 
 export interface LampSlice {
   start: number;
@@ -20,6 +8,17 @@ export interface LampSlice {
   fixture: Fixture;
   colour: RGB;
   tracks: string[];
+}
+
+interface Lane {
+  id: string;
+  mode: Mode;
+  palette: readonly RGB[];
+  iterator: Generator<Run>;
+  run: Run | undefined;
+  at: number;
+  end: number;
+  tinted: RGB;
 }
 
 function tint(rgb: RGB, level: number): RGB {
@@ -30,38 +29,16 @@ function tint(rgb: RGB, level: number): RGB {
   ];
 }
 
-function schedule(tracks: AdmittedTrack[]): Map<Fixture, Edge[]> {
-  const events = new Map<Fixture, Edge[]>();
-  for (const { fixture, score, track } of tracks) {
-    const id = `${score.producer}/${score.title}/${track.label}`;
-    const existing = events.get(fixture);
-    const edges = existing ?? [];
-    if (!existing) {
-      events.set(fixture, edges);
-    }
-    let tick = track.start;
-    for (const run of track.runs) {
-      edges.push({ tick, id, incoming: { id, colour: tint(score.palette[run.colour], run.level), mode: track.mode } });
-      tick += run.duration;
-    }
-    edges.push({ tick, id });
+function pull(lane: Lane): void {
+  const next = lane.iterator.next();
+  if (next.done) {
+    lane.run = undefined;
+    lane.end = Infinity;
+    return;
   }
-  return events;
-}
-
-function combined(active: Map<string,Contribution>, fixture: Fixture, tick: number): RGB {
-  let red = 0;
-  let green = 0;
-  let blue = 0;
-  for (const entry of active.values()) {
-    if (entry.mode === 'exclusive' && active.size > 1) {
-      throw new CueError('conflict', `exclusive overlap on ${fixture.id} at tick ${tick} (${[...active.keys()].sort().join(', ')})`);
-    }
-    red += entry.colour[0];
-    green += entry.colour[1];
-    blue += entry.colour[2];
-  }
-  return [Math.min(red, 255), Math.min(green, 255), Math.min(blue, 255)];
+  lane.run = next.value;
+  lane.end = lane.at + next.value.duration;
+  lane.tinted = tint(lane.palette[next.value.colour], next.value.level);
 }
 
 function comparable(a: LampSlice, b: LampSlice): boolean {
@@ -70,39 +47,94 @@ function comparable(a: LampSlice, b: LampSlice): boolean {
     a.tracks.length === b.tracks.length && a.tracks.every((value, index) => value === b.tracks[index]);
 }
 
-export function compose(tracks: AdmittedTrack[]): LampSlice[] {
-  const slices: LampSlice[] = [];
-  for (const [fixture, edges] of schedule(tracks)) {
-    edges.sort((a,b) => a.tick - b.tick || a.id.localeCompare(b.id));
-    const active = new Map<string,Contribution>();
-    let index = 0;
-    let previous: LampSlice | undefined;
-    while (index < edges.length) {
-      const tick = edges[index].tick;
-      do {
-        const change = edges[index];
-        if (change.incoming) {
-          active.set(change.id,change.incoming);
-        } else {
-          active.delete(change.id);
-        }
-        index += 1;
-      } while (index < edges.length && edges[index].tick === tick);
-      const next = edges[index]?.tick;
-      if (!active.size || next === undefined) {
-        continue;
+/**
+ * Sweeps one fixture with a running merge over its tracks. Runs are pulled
+ * from generators, so referenced material never accumulates in memory.
+ */
+function sweep(fixture: Fixture, tracks: AdmittedTrack[], slices: LampSlice[]): void {
+  const lanes: Lane[] = tracks.map(({ score, track }) => {
+    const lane: Lane = {
+      id: `${score.producer}/${score.title}/${track.label}`,
+      mode: track.mode,
+      palette: score.palette,
+      iterator: expandTrack(score, track),
+      run: undefined,
+      at: track.start,
+      end: Infinity,
+      tinted: [0, 0, 0],
+    };
+    pull(lane);
+    return lane;
+  });
+  let tick = Infinity;
+  for (const lane of lanes) {
+    tick = Math.min(tick, lane.at);
+  }
+  const ids: string[] = [];
+  let previous: LampSlice | undefined;
+  while (tick !== Infinity) {
+    for (const lane of lanes) {
+      if (lane.run && lane.end === tick) {
+        lane.at = lane.end;
+        pull(lane);
+      }
+    }
+    let red = 0;
+    let green = 0;
+    let blue = 0;
+    let exclusive = false;
+    ids.length = 0;
+    for (const lane of lanes) {
+      if (lane.run && lane.at <= tick && tick < lane.end) {
+        exclusive = exclusive || lane.mode === 'exclusive';
+        red += lane.tinted[0];
+        green += lane.tinted[1];
+        blue += lane.tinted[2];
+        ids.push(lane.id);
+      }
+    }
+    let next = Infinity;
+    for (const lane of lanes) {
+      if (lane.run) {
+        next = Math.min(next, tick < lane.at ? lane.at : lane.end);
+      }
+    }
+    if (ids.length && next > tick) {
+      if (exclusive && ids.length > 1) {
+        throw new CueError('conflict',
+          `exclusive overlap on ${fixture.id} at tick ${tick} (${[...ids].sort().join(', ')})`);
       }
       const current: LampSlice = {
-        start: tick, end: next, fixture, colour: combined(active, fixture, tick),
-        tracks: [...active.keys()].sort(),
+        start: tick,
+        end: next,
+        fixture,
+        colour: [Math.min(red, 255), Math.min(green, 255), Math.min(blue, 255)],
+        tracks: ids.slice().sort(),
       };
-      if (previous && comparable(previous,current)) {
+      if (previous && comparable(previous, current)) {
         previous.end = next;
       } else {
         previous = current;
         slices.push(current);
       }
     }
+    tick = next;
   }
-  return slices.sort((a,b) => a.start - b.start || a.fixture.id.localeCompare(b.fixture.id) || a.end - b.end);
+}
+
+export function compose(tracks: AdmittedTrack[]): LampSlice[] {
+  const fixtures = new Map<Fixture, AdmittedTrack[]>();
+  for (const admitted of tracks) {
+    const list = fixtures.get(admitted.fixture);
+    if (list) {
+      list.push(admitted);
+    } else {
+      fixtures.set(admitted.fixture, [admitted]);
+    }
+  }
+  const slices: LampSlice[] = [];
+  for (const [fixture, list] of fixtures) {
+    sweep(fixture, list, slices);
+  }
+  return slices.sort((a, b) => a.start - b.start || a.fixture.id.localeCompare(b.fixture.id) || a.end - b.end);
 }

@@ -42,7 +42,11 @@ function trim(track: Track, window: Window): TrackWindow | undefined {
   if (!runs.length) {
     return undefined;
   }
-  return { track: { ...track,start:from - window.start,runs },from,to:Math.min(cursor,window.end) };
+  return {
+    track: { fixture: track.fixture, label: track.label, start: from - window.start, mode: track.mode, runs },
+    from,
+    to: Math.min(cursor, window.end),
+  };
 }
 
 export function extractWindow(packet: Buffer, window: Window, newTitle: string, labels: string[]): Extract {
@@ -74,7 +78,13 @@ export function extractWindow(packet: Buffer, window: Window, newTitle: string, 
   if (!cropped.length) {
     throw new CueError('missing','selected range contains no score material');
   }
-  const derived = encodeScore({ ...score,title,tracks:cropped.map(({track}) => track) });
+  const derived = encodeScore({
+    edition: score.edition,
+    title,
+    producer: score.producer,
+    palette: score.palette,
+    tracks: cropped.map(({ track }) => track),
+  });
   if (decodeScore(derived).fingerprint === prior) {
     throw new Error('extract failed to create a new score');
   }

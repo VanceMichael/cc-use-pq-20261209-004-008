@@ -1,4 +1,5 @@
 import { code, CueError, natural } from '../file/octets.js';
+import { MAX_COMBINED, programStats } from '../file/program.js';
 import type { Score, Track } from '../file/score.js';
 
 export interface Circuit {
@@ -129,8 +130,10 @@ export function admit(venue: Venue, scores: (Score & { fingerprint: string })[])
       if (track.mode === 'add' && !fixture.blend) {
         throw new CueError('denied', `fixture ${fixture.id} does not allow additive tracks`);
       }
-      changeCount += track.runs.length;
-      if (changeCount > 20_000) {
+      changeCount += track.program
+        ? programStats(score.motifs ?? [], track.program, score.palette.length).runs
+        : track.runs.length;
+      if (changeCount > MAX_COMBINED) {
         throw new CueError('limit', 'combined scores have too many changes');
       }
       accepted.push({ score, track, fixture });
